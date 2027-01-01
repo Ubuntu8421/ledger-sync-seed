@@ -59,7 +59,10 @@ public final class IngestService {
             transactions.add(toTransaction(parsed.get()));
         }
 
-        List<NormalizedTxn> unique = deduplicate(transactions);
+        List<NormalizedTxn> unique =
+        TransactionClassifier.classify(
+                deduplicate(transactions)
+        );
 
         store.replaceAll(unique);
 
