@@ -3,6 +3,7 @@ package in.simplifymoney.ledgersync.store;
 import in.simplifymoney.ledgersync.model.Category;
 import in.simplifymoney.ledgersync.model.Direction;
 import in.simplifymoney.ledgersync.model.NormalizedTxn;
+
 import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,11 +19,9 @@ import java.util.Arrays;
 import java.util.List;
 
 /**
- * The store this service has used since it was written: a single relational
- * table, reached over plain JDBC.
- *
- * The driver is a runtime dependency (see build.gradle) - this class compiles
- * against the JDK alone.
+ * Persistent SQL ledger using H2 and JDBC.
+ * Supports transaction storage, schema migration and
+ * atomic replacement of deduplicated ledger records.
  */
 public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
 
@@ -32,7 +31,10 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
     public SqlLedgerStore(Path dbFile) {
         try {
             this.conn = DriverManager.getConnection(
-                    URL_PREFIX + dbFile.toAbsolutePath() + ";MODE=PostgreSQL", "sa", "");
+                    URL_PREFIX + dbFile.toAbsolutePath() + ";MODE=PostgreSQL",
+                    "sa",
+                    ""
+            );
         } catch (SQLException e) {
             throw new IllegalStateException(
                     "could not open the ledger database at " + dbFile
@@ -40,37 +42,52 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
         }
     }
 
-    /** Applies every db/migration/V*.sql in filename order. */
+    /** Applies SQL migrations in filename order. */
     public void migrate(Path migrationDir) {
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS schema_history ("
-                    + "  filename VARCHAR(200) PRIMARY KEY,"
-                    + "  applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+                    + " filename VARCHAR(200) PRIMARY KEY,"
+                    + " applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)");
 
             List<Path> files;
+
             try (var s = Files.list(migrationDir)) {
-                files = s.filter(p -> p.getFileName().toString().endsWith(".sql")).sorted().toList();
+                files = s.filter(p -> p.getFileName().toString().endsWith(".sql"))
+                        .sorted()
+                        .toList();
             }
+
             for (Path f : files) {
                 String name = f.getFileName().toString();
+
                 try (PreparedStatement q = conn.prepareStatement(
                         "SELECT 1 FROM schema_history WHERE filename = ?")) {
+
                     q.setString(1, name);
+
                     try (ResultSet rs = q.executeQuery()) {
                         if (rs.next()) continue;
                     }
                 }
+
                 String sql = Files.readString(f);
+
                 for (String stmt : sql.split(";")) {
-                    if (!stmt.isBlank()) st.execute(stmt);
+                    if (!stmt.isBlank()) {
+                        st.execute(stmt);
+                    }
                 }
+
                 try (PreparedStatement ins = conn.prepareStatement(
                         "INSERT INTO schema_history(filename) VALUES (?)")) {
+
                     ins.setString(1, name);
                     ins.executeUpdate();
                 }
+
                 System.out.println("applied " + name);
             }
+
         } catch (Exception e) {
             throw new IllegalStateException("migration failed", e);
         }
@@ -82,6 +99,7 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
                 "INSERT INTO ledger(account_last4, occurred_at, direction, amount,"
                         + " category, merchant, source_message_ids)"
                         + " VALUES (?,?,?,?,?,?,?)")) {
+
             ps.setString(1, t.accountLast4());
             ps.setString(2, t.occurredAt().toString());
             ps.setString(3, t.direction().name());
@@ -89,7 +107,9 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
             ps.setString(5, t.category().name());
             ps.setString(6, t.merchant());
             ps.setString(7, String.join(",", t.sourceMessageIds()));
+
             ps.executeUpdate();
+
         } catch (SQLException e) {
             throw new IllegalStateException("could not save " + t, e);
         }
@@ -98,10 +118,13 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
     @Override
     public List<NormalizedTxn> all() {
         List<NormalizedTxn> out = new ArrayList<>();
+
         try (Statement st = conn.createStatement();
              ResultSet rs = st.executeQuery(
-                     "SELECT account_last4, occurred_at, direction, amount, category,"
-                             + " merchant, source_message_ids FROM ledger ORDER BY occurred_at")) {
+                     "SELECT account_last4, occurred_at, direction, amount,"
+                             + " category, merchant, source_message_ids"
+                             + " FROM ledger ORDER BY occurred_at")) {
+
             while (rs.next()) {
                 out.add(new NormalizedTxn(
                         rs.getString(1),
@@ -111,36 +134,87 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
                         Category.valueOf(rs.getString(5)),
                         rs.getString(6),
                         Arrays.stream(rs.getString(7).split(","))
-                                .filter(s -> !s.isBlank()).toList()));
+                                .filter(s -> !s.isBlank())
+                                .toList()
+                ));
             }
+
         } catch (SQLException e) {
-            throw new IllegalStateException("could not read the ledger", e);
+            throw new IllegalStateException(
+                    "could not read the ledger", e);
         }
+
         return out;
     }
 
     @Override
     public long count() {
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM ledger")) {
+             ResultSet rs = st.executeQuery(
+                     "SELECT COUNT(*) FROM ledger")) {
+
             return rs.next() ? rs.getLong(1) : 0L;
+
         } catch (SQLException e) {
-            throw new IllegalStateException("could not count the ledger", e);
+            throw new IllegalStateException(
+                    "could not count the ledger", e);
         }
     }
 
     public BigDecimal sumAmounts() {
         try (Statement st = conn.createStatement();
-             ResultSet rs = st.executeQuery("SELECT SUM(amount) FROM ledger")) {
+             ResultSet rs = st.executeQuery(
+                     "SELECT SUM(amount) FROM ledger")) {
+
             return rs.next() && rs.getBigDecimal(1) != null
-                    ? rs.getBigDecimal(1).setScale(2) : BigDecimal.ZERO.setScale(2);
+                    ? rs.getBigDecimal(1).setScale(2)
+                    : BigDecimal.ZERO.setScale(2);
+
         } catch (SQLException e) {
-            throw new IllegalStateException("could not total the ledger", e);
+            throw new IllegalStateException(
+                    "could not total the ledger", e);
+        }
+    }
+
+    /**
+     * Atomically replaces the ledger with deduplicated transactions.
+     * Rolls back the operation if an insert fails.
+     */
+    @Override
+    public void replaceAll(List<NormalizedTxn> transactions) {
+        try {
+            conn.setAutoCommit(false);
+
+            try {
+                try (Statement statement = conn.createStatement()) {
+                    statement.executeUpdate("DELETE FROM ledger");
+                }
+
+                for (NormalizedTxn txn : transactions) {
+                    save(txn);
+                }
+
+                conn.commit();
+
+            } catch (SQLException | RuntimeException e) {
+                conn.rollback();
+                throw e;
+
+            } finally {
+                conn.setAutoCommit(true);
+            }
+
+        } catch (SQLException e) {
+            throw new IllegalStateException(
+                    "Could not replace ledger transactions", e);
         }
     }
 
     @Override
     public void close() {
-        try { conn.close(); } catch (SQLException ignored) { }
+        try {
+            conn.close();
+        } catch (SQLException ignored) {
+        }
     }
 }
