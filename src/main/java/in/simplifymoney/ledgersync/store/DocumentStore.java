@@ -33,4 +33,8 @@ public interface DocumentStore {
     Optional<NormalizedTxn> byMessageId(String messageId);
 
     void save(NormalizedTxn txn);
+    default List<NormalizedTxn> all() {
+    throw new UnsupportedOperationException(
+            "Full audit enumeration is not supported");
+}
 }

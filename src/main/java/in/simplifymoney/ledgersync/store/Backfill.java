@@ -1,15 +1,13 @@
 package in.simplifymoney.ledgersync.store;
 
-/**
- * Moves everything already in the SQL store into the document store.
- *
- * NOT IMPLEMENTED - this is yours.
- *
- * Two things to know before you start:
- *  - the SQL store is not clean. It has been running without a uniqueness
- *    guarantee for a long time
- *  - this will be run more than once, including after a partial failure
- */
+import in.simplifymoney.ledgersync.model.NormalizedTxn;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeSet;
+
 public final class Backfill {
 
     private final SqlLedgerStore source;
@@ -21,8 +19,74 @@ public final class Backfill {
     }
 
     public Result run() {
-        throw new UnsupportedOperationException("backfill is not implemented");
+
+        List<NormalizedTxn> rows = source.all();
+
+        Map<String, NormalizedTxn> unique = canonicalize(rows);
+
+        long written = 0;
+
+        for (NormalizedTxn transaction : unique.values()) {
+
+            target.save(transaction);
+
+            written++;
+        }
+
+        return new Result(
+                rows.size(),
+                written,
+                rows.size() - unique.size()
+        );
     }
 
-    public record Result(long read, long written, long skipped) {}
+    static Map<String, NormalizedTxn> canonicalize(
+            List<NormalizedTxn> transactions) {
+
+        Map<String, NormalizedTxn> unique =
+                new LinkedHashMap<>();
+
+        for (NormalizedTxn t : transactions) {
+
+            String id = MongoDocumentStore.transactionId(t);
+
+            unique.merge(id, t, Backfill::merge);
+        }
+
+        return unique;
+    }
+
+    private static NormalizedTxn merge(
+            NormalizedTxn first,
+            NormalizedTxn second) {
+
+        if (first.category() != second.category()) {
+
+            throw new IllegalStateException(
+                    "Conflicting categories for transaction "
+                            + MongoDocumentStore.transactionId(first)
+            );
+        }
+
+        TreeSet<String> evidence = new TreeSet<>();
+
+        evidence.addAll(first.sourceMessageIds());
+        evidence.addAll(second.sourceMessageIds());
+
+        return new NormalizedTxn(
+                first.accountLast4(),
+                first.occurredAt(),
+                first.direction(),
+                first.amount(),
+                first.category(),
+                first.merchant(),
+                new ArrayList<>(evidence)
+        );
+    }
+
+    public record Result(
+            long read,
+            long written,
+            long skipped
+    ) {}
 }

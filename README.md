@@ -1,197 +1,278 @@
-# ledger-sync
+# Ledger Sync
 
-Scaffolding for the Simplify Money **Software Engineering Intern (Backend, Java)** take-home.
+Simplify Money — Backend Engineering Internship Assignment
 
-Read this file completely before you write any code. Then read
-`fixtures/corpus-a.jsonl` — not all 500 lines, but enough of them that you stop
-being surprised.
+**Candidate:** Mandar More
 
-> **Do not open a pull request here.** Work in your own fork and submit by email.
-> PRs opened against this repository are closed automatically and are not seen
-> as part of your submission.
+A Java-based financial transaction processing service that converts bank
+SMS and email alerts into a deduplicated, categorized and traceable ledger,
+with SQL persistence, reconciliation and migration to MongoDB.
 
----
+## Technology Stack
 
-## What this service is for
+- Java 17+
+- Gradle 8.10
+- H2 and JDBC
+- MongoDB 7
+- MongoDB Java Sync Driver
+- Docker Compose
+- JUnit 5
 
-Simplify Money tells a user where their money went. To do that, something has to
-read the bank SMS and bank emails sitting on their phone and turn them into a
-ledger the user can trust.
+## Getting Started
 
-This repository is that something, half-finished, with a live incident open
-against it.
+Prerequisites: JDK 17 or newer, Docker Desktop or Docker Engine with
+Docker Compose, and Bash for shell scripts.
 
----
-
-## What you are being asked to do, exactly
-
-**Input:** `fixtures/corpus-a.jsonl` — one JSON object per line, each a single
-SMS or email exactly as the phone uploaded it:
-
-```json
-{"message_id":"m-00004-9c11ae","channel":"sms","sender":"AD-HDFCBK-S",
- "received_at":"2026-07-04T07:19:00+05:30","device_id":"dev-3f1a90c47b21",
- "body":"Rs.5 debited from a/c **4821 on 04-07-26 at 07:19 to UPI/WATER CAN. Avl Bal: Rs.92,213.10. Not you? Call 18002586161"}
-```
-
-**Output:** three JSON files, written by `report <dir>`.
-
-### 1. `ledger.json` — one entry per real transaction
-
-```json
-{"transactions": [
-  {"account_last4":"4821","occurred_at":"2026-07-04T20:24:00+05:30",
-   "direction":"debit","amount":"2499.50","category":"SPEND",
-   "merchant":"AMAZON PAY","source_message_ids":["m-00087-1a2b3c","m-00089-77de01"]}
-]}
-```
-
-`occurred_at` is when the **bank says the transaction happened**, not when the
-message arrived. `amount` always carries two decimal places and is always
-positive — `direction` carries the sign. `source_message_ids` lists every
-message that evidences this one transaction; there is often more than one.
-
-### 2. `summary.json` — per-account totals
-
-```json
-{"accounts": {
-  "4821": {"spend":"87068.38","income":"101340.83",
-           "micro_count":52,"micro_total":"2357.51",
-           "transferred_out":"25000.00","transferred_in":"6000.00"}
-}}
-```
-
-### 3. `reconciliation.json` — anything your ledger cannot account for
-
-```json
-{"discrepancies": [
-  {"account_last4":"4821","occurred_at":"...","amount":"...","note":"..."}
-]}
-```
-
-We are not telling you how to find these, or whether there are any. Working out
-what "cannot account for" means here, and what in the data lets you check it, is
-part of the task.
-
----
-
-## The four categories
-
-Every transaction gets exactly one.
-
-| Category | What it means |
-|---|---|
-| `SPEND` | Money left the user and is gone |
-| `INCOME` | Money arrived and is theirs |
-| `MICRO` | A UPI debit of **₹100 or less**. Still spending, but reported as one rolled-up line rather than listed individually |
-| `TRANSFER` | One leg of the user moving their own money **between their own accounts**. Real — the money moved — but it is neither spending nor income, and counting it as either inflates both |
-
-`micro_total` is the sum of `MICRO`. `spend` is the sum of `SPEND` and does
-**not** include `MICRO` or `TRANSFER`. `income` likewise excludes `TRANSFER`.
-
----
-
-## Your checkpoint
-
-`fixtures/corpus-a-totals.json` gives you the expected transaction count, the
-opening and closing balance, and the category totals for each account. No
-row-level answers. Use it to check yourself.
-
-If your numbers do not match it, **say so and say why.** A submission whose
-numbers match because they were made to match is worse than one that does not
-match and explains itself. We can tell the difference, and we check.
-
----
-
-## Where the code is now
-
-```
-src/main/java/in/simplifymoney/ledgersync/
-  model/       RawMessage, NormalizedTxn, Category, Direction
-  json/        a small JSON reader/writer, so this builds with only a JDK
-  parse/       one parser per message format
-  ingest/      reads a corpus, saves what it finds
-  store/       the SQL ledger, and the document store you are going to add
-  report/      the three output documents
-  App.java     migrate | ingest | report
-  SelfCheck.java
-```
-
-Run it (needs a JDK, version 17 or newer — 17 and 21 both work; nothing else to install):
+Start the environment:
 
 ```bash
-./verify.sh                      # compile + run the pipeline, no network needed
-./gradlew test                   # the test suite (needs network once, for JUnit)
-./gradlew run --args="migrate"
-./gradlew run --args="ingest fixtures/corpus-a.jsonl"
-./gradlew run --args="report submission/"
+bash boot.sh
 ```
 
-`./verify.sh` today prints 323 transactions where the totals file expects 257,
-and balances that are nowhere near what the banks state. That is the starting
-point, not a bug you have hit.
+For Windows PowerShell:
 
----
+```powershell
+docker compose up -d
+.\gradlew.bat run --args="migrate"
+```
 
-## What is missing, in the order we would do it
+## Run the Application
 
-1. **`EmailParser` is a stub.** Every email in the corpus is currently dropped.
-2. **`IciciSmsParser` reads one of the ICICI formats.** There is at least one
-   more in the corpus, falling straight through.
-3. **Nothing deduplicates.** `IngestService` saves one transaction per message.
-   One transaction is not one message.
-4. **Categories are decided from the direction alone.** No `MICRO`, no
-   `TRANSFER`.
-5. **`Reports.summary` adds up whatever it is given.** It does not roll micro
-   spends up and does not know a transfer is not spending.
-6. **`Reports.reconciliation` is not written.**
-7. **`DocumentStore`, `Backfill` and `ConsistencyChecker` are interfaces with no
-   implementation.** See below.
-8. **`incident/INC-2026-09-11.md` is open.** Start here — it will teach you more
-   about this codebase than reading it will.
+```bash
+./gradlew run --args="ingest fixtures/corpus-a.jsonl"
+./gradlew run --args="report submission"
+```
 
----
+Windows PowerShell:
 
-## The document store
+```powershell
+.\gradlew.bat run --args="ingest fixtures/corpus-a.jsonl"
+.\gradlew.bat run --args="report submission"
+```
 
-The ledger is moving off SQL onto a document store. **DynamoDB preferred,
-MongoDB fine** — your choice, and say why. It must run from your
-`docker compose up`.
+Generated files:
 
-`DocumentStore` declares the only three queries this service makes:
+- submission/ledger.json
+- submission/summary.json
+- submission/reconciliation.json
 
-1. one account's transactions for one month, newest first
-2. running totals per category for an account
-3. given a message id, which transaction did it produce
+## Architecture
 
-Design your documents so the engine serves these directly. We are not going to
-tell you what a document should look like — that decision is the exercise.
+Raw SMS / Email
+    -> Format-specific parsers
+    -> Transaction normalization
+    -> Deduplication
+    -> Classification
+    -> SQL ledger
+    -> Summary and reconciliation reports
 
-For each of the three, **report how many items the engine examined versus how
-many it returned, at 100,000 transactions.** DynamoDB gives you `ScannedCount`
-and `Count`; MongoDB gives you `totalDocsExamined` and `nReturned`. Put the six
-numbers in your README.
+Legacy SQL ledger
+    -> Backfill
+    -> MongoDB
+    -> Consistency checker
 
-Then:
+## Corpus A Results
 
-- **`Backfill`** moves what is already in SQL across. Two things to know: the
-  SQL store has been running without a uniqueness guarantee for a long time, and
-  this will be run more than once, including after a partial failure.
-- **`ConsistencyChecker`** proves the two stores agree and names precisely where
-  they do not. We will run yours against a document store we have deliberately
-  altered. It has to find what we changed. A checker that compares row counts
-  will not.
+| Metric | Result |
+|---|---:|
+| Raw messages | 522 |
+| Parsed messages before deduplication | 479 |
+| Skipped messages | 43 |
+| Duplicate records merged | 223 |
+| Unique transactions | 256 |
+| Expected transactions | 257 |
 
----
+### Category Totals
 
-## Rules
+| Category | Amount (INR) |
+|---|---:|
+| SPEND | 142567.64 |
+| INCOME | 142791.16 |
+| MICRO | 4443.85 |
+| TRANSFER | 62000.00 |
 
-- `model/NormalizedTxn.java`, `model/Category.java` and
-  `src/test/.../NormalizedTxnContractTest.java` are **frozen**. Do not edit
-  them. Everything behind them is yours.
-- Java. Any framework, or none — say why in your decision log.
-- Real commit history. Not one squashed commit.
-- If something in here is wrong or unclear, **email us**. Guessing when you
-  could have asked is a worse signal than asking.
+TRANSFER includes both debit and credit legs, rather than net spending.
 
-`talent.acquisition@simplifymoney.in`
+### Reconciliation
+
+Account 9075 reconciles exactly to the bank closing balance.
+
+Account 4821 contains an unexplained debit of INR 7500.00.
+
+The discrepancy becomes visible on 29 July 2026 at 17:06 IST:
+
+- Expected balance: 35979.05
+- Bank-stated balance: 28479.05
+- Difference: 7500.00
+
+The corpus checkpoint expects 257 transactions, but only 256 are supported
+by the available transaction evidence. I have not inserted a fabricated
+transaction to force the totals to match.
+
+## Incident INC-2026-09-11
+
+The original amount parser required two decimal places. Consequently,
+a whole-rupee transaction such as Rs.5 was missed, and the subsequent
+available balance of Rs.92,213.10 was incorrectly treated as the
+transaction amount.
+
+The regular expression was corrected to accept whole-rupee amounts.
+
+A regression test was added in AmountsTest.java. It failed before the
+correction and passed afterwards.
+
+The affected pattern was identified in 28 parsed SMS records representing
+19 distinct transactions in the supplied corpus.
+
+The historical corrupted legacy row is preserved during backfill because
+migration is not equivalent to correcting historical data without evidence.
+
+## MongoDB Document Model
+
+Each transaction document contains:
+
+- _id: deterministic SHA-256 transaction identity
+- account_last4
+- occurred_at
+- occurred_epoch
+- direction
+- amount: BSON Decimal128
+- category
+- merchant
+- source_message_ids: array of message identifiers
+
+Indexes:
+
+1. Compound index on account_last4 and occurred_epoch descending.
+2. Compound index on account_last4 and category.
+3. Unique multikey index on source_message_ids.
+
+MongoDB was selected because its document model naturally supports
+multiple source messages per transaction, compound indexes and native
+query execution statistics. No cloud infrastructure is required.
+
+## SQL-to-MongoDB Backfill
+
+```bash
+./gradlew task4
+```
+
+Windows:
+
+```powershell
+.\gradlew.bat task4
+```
+
+Backfill combines duplicate SQL rows and preserves their source evidence.
+
+Deterministic document IDs and upserts make repeated migration safe.
+
+The migration verification runs the backfill twice, exercises the three
+document-store access patterns, deliberately modifies a transaction amount,
+checks that the discrepancy is detected and restores the original amount.
+
+The final consistency check returned zero discrepancies.
+
+## Performance Benchmark
+
+Tested locally against MongoDB 7 using 100,000 synthetic transactions,
+distributed across 100 accounts.
+
+The measurements were obtained using MongoDB explain("executionStats"),
+not estimated.
+
+| Access pattern | Documents examined | Documents returned |
+|---|---:|---:|
+| Account transactions for one month | 83 | 83 |
+| Running category totals for an account | 1000 | 4 |
+| Transaction lookup by source message ID | 1 | 1 |
+
+The category aggregation processes the selected account's complete
+transaction history and returns four grouped category totals.
+
+Reproduce:
+
+```bash
+docker cp benchmark.js ledger-mongodb:/tmp/benchmark.js
+docker exec ledger-mongodb mongosh --quiet --file /tmp/benchmark.js
+```
+
+Benchmark data is stored separately from the migrated legacy ledger.
+
+## Decision Log
+
+| # | Decision | Alternative considered and reason |
+|---|---|---|
+| 1 | Plain Java | Avoided Spring Boot because the assignment is a focused batch-processing service. |
+| 2 | BigDecimal and Decimal128 | Floating-point arithmetic risks rounding errors in monetary amounts. |
+| 3 | Format-specific parsers | A single generic regex can confuse amounts, balances and unrelated messages. |
+| 4 | Normalize timestamps to IST | Using arrival timestamps or discarding timezone offsets can prevent correct deduplication. |
+| 5 | Merge source evidence | Deduplicating only by message ID misses transactions reported through different channels. |
+| 6 | Match transfer legs conservatively | Classifying every IMPS or NEFT transaction as an internal transfer would be unsafe. |
+| 7 | Report the INR 7500 discrepancy | Rejected inserting an unsupported debit merely to satisfy the fixture totals. |
+| 8 | MongoDB instead of DynamoDB | Chose straightforward local document queries and measurable execution plans. |
+| 9 | Deterministic IDs and upserts | Plain inserts would create duplicates when backfill is retried. |
+| 10 | Field-level consistency checks | Matching row counts alone cannot detect corrupted amounts or categories. |
+
+## AI Disclosure
+
+ChatGPT assisted with code generation, debugging, test design,
+architecture decisions and documentation.
+
+I applied the changes incrementally, ran the commands locally,
+examined the generated reports and checked the results against the
+fixture checkpoints.
+
+One incorrect AI-assisted modification omitted the filename variable
+inside the SQL migration loop:
+
+```java
+for (Path f : files) {
+    if (!includeSeed && name.equals("V2__seed.sql")) {
+        continue;
+    }
+}
+```
+
+This produced four Java compilation errors because name was undefined.
+After inspecting the compiler output with AI assistance, I corrected it:
+
+```java
+for (Path f : files) {
+    String name = f.getFileName().toString();
+    if (!includeSeed && name.equals("V2__seed.sql")) {
+        continue;
+    }
+}
+```
+
+The subsequent build and database migration succeeded.
+
+## Testing
+
+```bash
+./verify.sh
+./gradlew test
+./gradlew selfCheck
+./gradlew task4
+```
+
+Task 4 requires MongoDB to be running.
+
+## Known Limitations and Unfinished Work
+
+- Corpus A contains an unresolved INR 7500 balance discrepancy.
+- Transaction identity is heuristic; identical legitimate transactions
+  with matching timestamps, merchants and amounts could be merged.
+- Parser coverage is based on the observed bank alert formats.
+- Backfill retry safety is implemented, but explicit interruption and
+  recovery testing has not been completed.
+- Concurrent ingestion and multi-process ledger updates require
+  additional transaction coordination.
+- MongoDB is configured for local development, not production security.
+- The complete ingestion pipeline still writes to SQL; MongoDB currently
+  supports legacy backfill and the three required document queries.
+
+## Author
+
+Mandar More

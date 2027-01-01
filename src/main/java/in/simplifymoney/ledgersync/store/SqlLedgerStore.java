@@ -44,6 +44,10 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
 
     /** Applies SQL migrations in filename order. */
     public void migrate(Path migrationDir) {
+    migrate(migrationDir, true);
+}
+
+public void migrate(Path migrationDir, boolean includeSeed) {
         try (Statement st = conn.createStatement()) {
             st.execute("CREATE TABLE IF NOT EXISTS schema_history ("
                     + " filename VARCHAR(200) PRIMARY KEY,"
@@ -58,7 +62,11 @@ public final class SqlLedgerStore implements LedgerStore, AutoCloseable {
             }
 
             for (Path f : files) {
-                String name = f.getFileName().toString();
+    String name = f.getFileName().toString();
+
+    if (!includeSeed && name.equals("V2__seed.sql")) {
+        continue;
+    }
 
                 try (PreparedStatement q = conn.prepareStatement(
                         "SELECT 1 FROM schema_history WHERE filename = ?")) {
